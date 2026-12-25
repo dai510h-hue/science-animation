@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>丸の動きアニメーション v9</title>
+
+  <style>
+    body{
+      font:15px system-ui,sans-serif;
+      margin:20px auto;
+      max-width:850px;
+      padding:0 14px;
+      color:#243044
+    }
+
+    h2{
+      margin-bottom:8px
+    }
+
+    .panel{
+      border:1px solid #ccd4e0;
+      border-radius:12px;
+      padding:12px;
+      margin:12px 0
+    }
+
+    button,select,input{
+      font:inherit;
+      padding:7px;
+      border:1px solid #bbc5d3;
+      border-radius:7px;
+      background:white
+    }
+
+    button{
+      cursor:pointer
+    }
+
+    button:disabled{
+      opacity:.35;
+      cursor:default
+    }
+
+    .row{
+      display:flex;
+      flex-wrap:wrap;
+      align-items:center;
+      gap:8px;
+      margin:8px 0
+    }
+
+    .stage{
+      position:relative;
+      height:350px;
+      background:#e3e9f1;
+      border-radius:12px;
+      overflow:hidden;
+      touch-action:none;
+      user-select:none
+    }
+
+    .bg{
+      position:absolute;
+      inset:0;
+      width:100%;
+      height:100%;
+      object-fit:contain;
+      pointer-events:none
+    }
+
+    .dot{
+      position:absolute;
+      width:42px;
+      height:42px;
+      border-radius:50%;
+      transform:translate(-50%,-50%);
+      touch-action:none;
+      box-shadow:0 2px 6px #0003
+    }
+
+    .count{
+      position:absolute;
+      top:8px;
+      left:50%;
+      transform:translateX(-50%);
+      font-size:65px;
+      font-weight:bold;
+      color:white;
+      text-shadow:0 2px 8px #0009;
+      pointer-events:none
+    }
+
+    .primary{
+      background:#2563eb;
+      color:white
+    }
+
+    .bar{
+      height:8px;
+      background:#e5e7eb;
+      border-radius:8px;
+      overflow:hidden
+    }
+
+    .fill{
+      height:100%;
+      width:0;
+      background:#2563eb
+    }
+
+    .small{
+      font-size:12px;
+      color:#596579
+    }
+  </style>
+</head>
+
+<body>
+  <h2>丸の動きアニメーション v9</h2>
+
+  <div class="panel">
+    <b>① レイヤー</b>
+
+    <div class="row">
+      <select id="color">
+        <option value="0">赤</option>
+        <option value="1">青</option>
+        <option value="2">黄</option>
+      </select>
+      <button id="add">＋ レイヤー追加</button>
+      <span id="total"></span>
+    </div>
+
+    <div id="layers" class="row"></div>
+
+    <div class="row">
+      <button id="up">↑ 上へ</button>
+      <button id="down">↓ 下へ</button>
+      <button id="delete">選択レイヤーを削除</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <b>② 背景</b>
+
+    <div class="row">
+      <select id="kind">
+        <option value="none">背景なし</option>
+        <option value="image">背景画像</option>
+        <option value="video">背景動画</option>
+      </select>
+      <input id="file" type="file" style="display:none">
+    </div>
+
+    <div id="filename" class="small"></div>
+  </div>
+
+  <div class="panel">
+    <b>③ 録画・再生</b>
+
+    <div id="stage" class="stage">
+      <img id="image" class="bg" style="display:none">
+      <video id="video" class="bg" muted playsinline style="display:none"></video>
+      <div id="count" class="count" style="display:none">3</div>
+    </div>
+
+    <div class="row" style="justify-content:space-between">
+      <span id="status">丸をドラッグして開始位置を決めてください</span>
+      <span id="clock">0.0 / 10.0秒</span>
+    </div>
+
+    <div class="bar">
+      <div id="progress" class="fill"></div>
+    </div>
+
+    <div class="row">
+      <button id="record" class="primary">● 録画開始・再録画</button>
+      <button id="play">▶ 全体再生</button>
+      <button id="stop">■ 停止</button>
+      <button id="reset">録画を消去</button>
+    </div>
+
+    <p class="small">録画前に3秒カウントダウン。録画は10秒間です。録画終了後は次のレイヤーが自動選択され，録画中だけ他の丸が半透明になります。</p>
+  </div>
+
+  <script>
+    (function(){
+      'use strict';
+
+      const $=id=>document.getElementById(id),
+        stage=$('stage'),
+        video=$('video'),
+        img=$('image'),
+        count=$('count');
+
+      const colors=['#e95363','#3488de','#e6ac32'],
+        names=['赤','青','黄'];
+
+      let layers=[],
+        selected=null,
+        mode='idle',
+        started=0,
+        elapsed=0,
+        raf=0,
+        token=0,
+        drag=null,
+        url=null,
+        nextId=1;
+
+      const duration=10000,
+        clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+
+      function place(l,p){
+        l.dot.style.left=p.x*100+'%';
+        l.dot.style.top=p.y*100+'%'
+      }
+
+      function sample(fr,t){
+        if(!fr.length)return null;
+        if(t<=fr[0].t)return fr[0];
+
+        for(let i=1;i<fr.length;i++){
+          const a=fr[i-1],b=fr[i];
+
+          if(t<=b.t){
+            const r=clamp((t-a.t)/Math.max(1,b.t-a.t),0,1);
+            return{
+              x:a.x+(b.x-a.x)*r,
+              y:a.y+(b.y-a.y)*r
+            }
+          }
+        }
+
+        return fr[fr.length-1]
+      }
+
+      function rewindVideo(){
+        video.pause();
+        try{
+          video.currentTime=0
+        }catch(e){}
+      }
+
+      function rewind(){
+        layers.forEach(l=>place(l,sample(l.frames,0)||l.start));
+        rewindVideo()
+      }
+
+      function render(){
+        const idle=mode==='idle',
+          recording=mode==='countdown'||mode==='record';
+
+        layers.forEach(l=>{
+          l.dot.style.opacity=recording&&l.id!==selected?'.28':'1';
+          l.dot.style.outline=l.id===selected&&mode!=='play'?'3px solid white':'none'
+        });
+
+        $('total').textContent=layers.length+' / 10';
+
+        ['record','delete','up','down'].forEach(id=>$(id).disabled=!idle||selected===null);
+
+        $('play').disabled=!idle||!layers.some(l=>l.frames.length);
+        $('stop').disabled=idle;
+        $('add').disabled=!idle||layers.length>=10;
+        $('reset').disabled=!idle;
+        $('kind').disabled=!idle;
+        $('file').disabled=!idle;
+
+        const box=$('layers');
+        box.replaceChildren();
+
+        layers.forEach((l,i)=>{
+          const b=document.createElement('button');
+
+          b.disabled=!idle;
+          b.style.borderColor=l.id===selected?'#2563eb':'#bbc5d3';
+          b.textContent=(i+1)+'. '+names[l.color]+(l.frames.length?' ✓':' ○');
+
+          b.onclick=()=>{
+            selected=l.id;
+            $('status').textContent=l.frames.length?'再録画できます':'レイヤーを選択しました';
+            render()
+          };
+
+          box.appendChild(b)
+        })
+      }
+
+      function addLayer(color,choose){
+        if(layers.length>=10)return null;
+
+        const dot=document.createElement('div');
+
+        dot.className='dot';
+        dot.style.background=colors[color];
+        stage.insertBefore(dot,count);
+
+        const l={
+          id:nextId++,
+          color,
+          start:{
+            x:.5,
+            y:.5
+          },
+          frames:[],
+          dot
+        };
+
+        layers.push(l);
+        place(l,l.start);
+
+        if(choose)selected=l.id;
+
+        render();
+        return l
+      }
+
+      function updateClock(){
+        $('clock').textContent=(elapsed/1000).toFixed(1)+' / 10.0秒';
+        $('progress').style.width=(elapsed/duration*100)+'%'
+      }
+
+      function finish(){
+        if(mode==='idle')return;
+
+        const old=mode;
+
+        token++;
+        cancelAnimationFrame(raf);
+        count.style.display='none';
+        rewindVideo();
+        mode='idle';
+        drag=null;
+
+        if(old==='record'){
+          const current=layers.find(l=>l.id===selected);
+
+          if(current&&current.frames.length){
+            const last=current.frames[current.frames.length-1];
+
+            if(elapsed>last.t)current.frames.push({
+              t:elapsed,
+              x:last.x,
+              y:last.y
+            })
+          }
+
+          const index=layers.findIndex(l=>l.id===selected);
+
+          let next=layers.slice(index+1).find(l=>!l.frames.length)||layers.slice(0,index).find(l=>!l.frames.length);
+
+          if(!next&&layers.length<10)next=addLayer(current?current.color:0,false);
+
+          if(next){
+            selected=next.id;
+            $('status').textContent='録画完了。次の丸を自動選択しました'
+          }else $('status').textContent='録画完了'
+        }else $('status').textContent=old==='play'?'再生終了':'カウントダウンを中止しました';
+
+        render()
+      }
+
+      function tick(now){
+        elapsed=Math.min(duration,now-started);
+        updateClock();
+
+        layers.forEach(l=>{
+          if(l.frames.length&&!(mode==='record'&&l.id===selected))place(l,sample(l.frames,elapsed))
+        });
+
+        if(elapsed>=duration){
+          finish();
+          return
+        }
+
+        raf=requestAnimationFrame(tick)
+      }
+
+      function begin(which){
+        mode=which;
+        elapsed=0;
+        started=performance.now();
+
+        rewind();
+        updateClock();
+
+        if(which==='record'){
+          const l=layers.find(x=>x.id===selected);
+
+          l.frames=[{
+            t:0,
+            x:l.start.x,
+            y:l.start.y
+          }];
+
+          place(l,l.start);
+          $('status').textContent='録画中：丸を動かしてください'
+        }else $('status').textContent='全体再生中';
+
+        if($('kind').value==='video'&&video.src)video.play().catch(()=>{});
+
+        render();
+        raf=requestAnimationFrame(tick)
+      }
+
+      $('record').onclick=()=>{
+        if(mode!=='idle'||selected===null)return;
+
+        const l=layers.find(x=>x.id===selected);
+
+        if(l.frames.length)l.start={...sample(l.frames,0)};
+
+        rewind();
+        elapsed=0;
+        updateClock();
+        mode='countdown';
+
+        const id=++token,
+          base=performance.now();
+
+        count.style.display='block';
+        count.textContent='3';
+        $('status').textContent='カウントダウン中も丸を動かせます';
+
+        render();
+
+        function step(now){
+          if(id!==token)return;
+
+          const n=3-Math.floor((now-base)/1000);
+
+          if(n<=0){
+            count.style.display='none';
+            begin('record');
+            return
+          }
+
+          count.textContent=n;
+          raf=requestAnimationFrame(step)
+        }
+
+        raf=requestAnimationFrame(step)
+      };
+
+      $('play').onclick=()=>{
+        if(mode==='idle'&&layers.some(l=>l.frames.length))begin('play')
+      };
+
+      $('stop').onclick=finish;
+
+      $('add').onclick=()=>{
+        if(mode==='idle')addLayer(Number($('color').value),true)
+      };
+
+      $('delete').onclick=()=>{
+        if(mode!=='idle')return;
+
+        const i=layers.findIndex(l=>l.id===selected);
+
+        if(i<0)return;
+
+        layers[i].dot.remove();
+        layers.splice(i,1);
+
+        selected=layers[Math.min(i,layers.length-1)]?.id??null;
+
+        $('status').textContent='レイヤーを削除しました';
+        render()
+      };
+
+      function shift(d){
+        const i=layers.findIndex(l=>l.id===selected),
+          j=i+d;
+
+        if(mode!=='idle'||i<0||j<0||j>=layers.length)return;
+
+        [layers[i],layers[j]]=[layers[j],layers[i]];
+        render()
+      }
+
+      $('up').onclick=()=>shift(-1);
+      $('down').onclick=()=>shift(1);
+
+      $('reset').onclick=()=>{
+        layers.forEach(l=>{
+          l.frames=[];
+          place(l,l.start)
+        });
+
+        selected=layers[0]?.id??null;
+
+        rewind();
+        elapsed=0;
+        updateClock();
+
+        $('status').textContent='録画を消去しました';
+        render()
+      };
+
+      function pointerMove(e){
+        if(drag!==e.pointerId||!['idle','countdown','record'].includes(mode))return;
+
+        const l=layers.find(x=>x.id===selected);
+
+        if(!l)return;
+
+        const r=stage.getBoundingClientRect(),
+          p={
+            x:clamp((e.clientX-r.left)/r.width,.06,.94),
+            y:clamp((e.clientY-r.top)/r.height,.08,.92)
+          };
+
+        place(l,p);
+
+        if(mode==='record')l.frames.push({
+          t:clamp(performance.now()-started,0,duration),
+          ...p
+        });
+        else l.start=p
+      }
+
+      stage.addEventListener('pointerdown',e=>{
+        const l=layers.find(x=>x.id===selected);
+
+        if(!l||e.target!==l.dot||!['idle','countdown','record'].includes(mode))return;
+
+        drag=e.pointerId;
+        l.dot.setPointerCapture(drag);
+        pointerMove(e)
+      });
+
+      stage.addEventListener('pointermove',pointerMove);
+
+      ['pointerup','pointercancel','lostpointercapture'].forEach(name=>stage.addEventListener(name,e=>{
+        if(e.pointerId===drag)drag=null
+      }));
+
+      $('kind').onchange=()=>{
+        rewindVideo();
+
+        img.style.display=video.style.display='none';
+
+        const type=$('kind').value,
+          f=$('file');
+
+        f.style.display=type==='none'?'none':'block';
+        f.accept=type==='image'?'image/*':'video/*';
+        f.value='';
+
+        $('filename').textContent='';
+
+        if(url)URL.revokeObjectURL(url);
+
+        url=null;
+
+        img.removeAttribute('src');
+        video.removeAttribute('src');
+        video.load()
+      };
+
+      $('file').onchange=e=>{
+        const f=e.target.files&&e.target.files[0];
+
+        if(!f)return;
+        if(url)URL.revokeObjectURL(url);
+
+        url=URL.createObjectURL(f);
+
+        if($('kind').value==='image'){
+          img.src=url;
+          img.style.display='block'
+        }else{
+          video.src=url;
+          video.style.display='block';
+          video.load()
+        }
+
+        $('filename').textContent=f.name
+      };
+
+      addLayer(0,true);
+    })();
+  </script>
+</body>
+<!--
+  Generated-by: AI (OpenAI ChatGPT(GPT-6 Sol))
+  Edited-by: Daijiro GOTO
+  License: GNU General Public License v3.0
+  Last Updated: 2026-11-18
+  Inspired by PICMO's idea. （株式会社チェリコ・エンターテインメント）Thank you!
+-->
+</html>
